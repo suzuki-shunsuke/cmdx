@@ -11,6 +11,13 @@ import (
 	"github.com/suzuki-shunsuke/go-error-with-exit-code/ecerror"
 )
 
+// errTimeout is returned when the command is terminated by timeout.
+var errTimeout = errors.New("the command was terminated by timeout")
+
+// noWaitDelay is set to Cmd.WaitDelay so that os/exec never kills the shell by itself.
+// kill_after is handled by terminator instead.
+const noWaitDelay = 1000 * time.Hour
+
 type Executor struct{}
 
 func New() *Executor {
@@ -32,17 +39,6 @@ type Timeout struct {
 	KillAfter time.Duration
 }
 
-func setCancel(cmd *exec.Cmd, waitDelay time.Duration) *exec.Cmd {
-	cmd.Cancel = func() error {
-		return cmd.Process.Signal(os.Interrupt) //nolint:wrapcheck
-	}
-	if waitDelay == 0 {
-		waitDelay = 1000 * time.Hour //nolint:mnd
-	}
-	cmd.WaitDelay = waitDelay
-	return cmd
-}
-
 func (exc *Executor) Run(ctx context.Context, params *Params) error {
 	shell := params.Shell
 	if len(shell) == 0 {
@@ -54,6 +50,14 @@ func (exc *Executor) Run(ctx context.Context, params *Params) error {
 			shell = []string{"bash", "-euo", "pipefail", "-c"}
 		}
 	}
+
+	// The timeout context must be created before exec.CommandContext so that the command is canceled by timeout.
+	if params.Timeout.Duration > 0 {
+		c, cancel := context.WithTimeout(ctx, params.Timeout.Duration)
+		defer cancel()
+		ctx = c
+	}
+
 	cmd := exec.CommandContext(ctx, shell[0], append(shell[1:], params.Script)...) //nolint:gosec
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -68,21 +72,21 @@ func (exc *Executor) Run(ctx context.Context, params *Params) error {
 		return nil
 	}
 
-	setCancel(cmd, params.Timeout.KillAfter)
-
-	if params.Timeout.Duration > 0 {
-		c, cancel := context.WithTimeout(ctx, params.Timeout.Duration)
-		defer cancel()
-		ctx = c
+	term := &terminator{
+		cmd:     cmd,
+		timeout: params.Timeout,
+		stderr:  os.Stderr,
 	}
-	go func() {
-		<-ctx.Done()
-		err := ctx.Err()
-		if errors.Is(err, context.DeadlineExceeded) {
-			fmt.Fprintf(os.Stderr, "command is terminated by timeout: %d seconds\n", params.Timeout.Duration)
-		}
-	}()
-	if err := cmd.Run(); err != nil {
+	cmd.Cancel = func() error {
+		return term.cancel(ctx)
+	}
+	cmd.WaitDelay = noWaitDelay
+
+	err := cmd.Run()
+	if term.finish() {
+		return ecerror.Wrap(errTimeout, 1)
+	}
+	if err != nil {
 		return ecerror.Wrap(err, cmd.ProcessState.ExitCode())
 	}
 	return nil
