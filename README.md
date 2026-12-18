@@ -327,7 +327,8 @@ tasks:
 ```console
 $ cmdx foo
 + sleep 100
-the command is timeout: 3 sec
+command is terminated by timeout: 3 seconds
+the command was terminated by timeout
 ```
 
 The task timeout configuration inherits the top level timeout configuration.
