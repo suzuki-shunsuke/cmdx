@@ -83,14 +83,23 @@ func TestExecutor_Run_noTimeout(t *testing.T) {
 }
 
 // processGone returns true if the process doesn't exist or is a zombie.
+// The state is read from /proc on Linux, so it works even if ps isn't installed.
 func processGone(pid int) bool {
 	if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
 		return true
 	}
+	if b, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat")); err == nil {
+		// The first field after comm is the state.
+		_, rest, ok := strings.CutLast(string(b), ")")
+		fields := strings.Fields(rest)
+		return ok && len(fields) > 0 && fields[0] == "Z"
+	}
 	out, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output() //nolint:gosec,noctx
 	if err != nil {
 		// ps exits with non-zero if the process doesn't exist.
-		return true
+		// Other errors (e.g. ps isn't found) mean the state is unknown, so the process isn't treated as gone.
+		var exitErr *exec.ExitError
+		return errors.As(err, &exitErr)
 	}
 	return strings.HasPrefix(strings.TrimSpace(string(out)), "Z")
 }
