@@ -318,6 +318,8 @@ zzz
 Some scripts don't stop on SIGINT, such as a script ignoring SIGINT or a loop running short commands one after another.
 If you want to force the task to stop, please set `timeout.kill_after`.
 
+On Windows, `cmdx` can't send SIGINT, so it kills the task immediately after `timeout.duration` seconds. `timeout.kill_after` isn't used.
+
 For example, the following task `foo`'s timeout is 3 seconds.
 
 ```yaml
